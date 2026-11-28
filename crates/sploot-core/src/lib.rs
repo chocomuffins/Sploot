@@ -1,17 +1,18 @@
+use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::PathBuf;
 
-pub mod color;
-pub use color::*; // re-export: sploot_core::SrgbToLinear, LinearColor, etc.
-pub mod load;
-pub mod metrics;
-pub mod stats;
-// Planned: TODOs only for now, see each file.
 pub mod cache;
-use serde::{Deserialize, Serialize};
+pub mod color;
 pub mod compress;
 pub mod heatmap;
+pub mod load;
+pub mod metrics;
 pub mod mips;
+pub mod report;
+pub mod stats;
+
+pub use color::*; // re-export: sploot_core::SrgbToLinear, LinearColor, etc.
 
 pub const SPLOOT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -52,7 +53,8 @@ pub enum Compression {
     Bc7,
 }
 
-/// BC encoder effort. Maps one-to-one onto image_dds::Quality.
+/// BC encoder effort. Fast / Normal / Slow map onto image_dds::Quality; `None` has no
+/// image_dds equivalent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Quality {
     None,

@@ -25,13 +25,16 @@ pub struct LoadedImage {
 //       - Only for luma / stats: mips and compress need the full-resolution pixels.
 //       - Print it in the header ("8192 x 8192, measured at 4096 x 4096"), and add --full-res to skip it.
 pub fn load(path: &Path, color_space: ColorSpace) -> Result<LoadedImage, image::ImageError> {
+    // TODO: check large files: image::open applies the image crate's default memory limit
+    //       (~512 MiB, as far as known), which an 8K 16-bit RGBA or float EXR can reach. Test one;
+    //       if it fails, set the limits through ImageReader.
     let img = image::open(path)?;
     let width = img.width();
     let height = img.height();
     let format = storage_format(img.color());
 
     let pixels = img
-        .to_rgba32f()
+        .into_rgba32f()
         .pixels()
         .map(|p| match color_space {
             ColorSpace::Srgb => srgb_to_linear_rgba(p.0),

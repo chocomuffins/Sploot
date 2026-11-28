@@ -56,7 +56,8 @@ impl SrgbToLinear for f32 {
     }
 }
 
-impl<const N: usize> SrgbToLinear for [f32; N] {
+/// RGB only: an RGBA pixel would get its alpha decoded too. Use `srgb_to_linear_rgba` for that.
+impl SrgbToLinear for [f32; 3] {
     fn srgb_to_linear(self) -> Self {
         self.map(f32::srgb_to_linear)
     }
@@ -86,7 +87,8 @@ impl LinearToSrgb for f32 {
     }
 }
 
-impl<const N: usize> LinearToSrgb for [f32; N] {
+/// RGB only: an RGBA pixel would get its alpha encoded too. Use `linear_to_srgb_rgba` for that.
+impl LinearToSrgb for [f32; 3] {
     fn linear_to_srgb(self) -> Self {
         self.map(f32::linear_to_srgb)
     }

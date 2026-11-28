@@ -9,8 +9,7 @@
 //! 3. Image dimensions: ImageStats::from_pixels only gets a flat pixel list. Noise needs
 //!    width / height (which pixels are neighbours); pass them in once noise joins the report.
 //! 4. White balance: compare rgb.average[0..3], e.g. red / green and blue / green.
-//! 5. Tests: fill in tests/stats.rs (mixed pixels, fully transparent, empty input,
-//!    odd / even medians, u8 / u16 input).
+//! 5. Tests: done in tests/stats.rs.
 //! 6. Bit-depth-aware alpha cutoff: desaturate_visible_pixels hard-codes 1/255,
 //!    too coarse for 16-bit alpha.
 //! 7. Compare: difference between two ImageStats (luminance, average color, per channel),
@@ -18,7 +17,7 @@
 //!
 //! Optional:
 //! - Percentiles (1st / 99th): a robust min / max that ignores hot or dead pixels (HDR).
-//! - Infinity count next to nan_count; HDR files can contain both.
+//! - Separate infinity count: nan_count counts NaN and infinity together today.
 use crate::color::{ColorSpace, LinearColor, LinearToSrgb};
 use serde::{Deserialize, Serialize};
 
@@ -30,6 +29,7 @@ pub struct LuminanceStats {
     pub max: f64,
     pub median: f64,
     pub std_dev: f64,
+    /// NaN or infinite values, left out of the other numbers.
     pub nan_count: usize,
 }
 
@@ -41,14 +41,17 @@ pub struct RgbStats {
     pub max: [f64; 3],
     pub median: [f64; 3],
     pub std_dev: [f64; 3],
+    /// NaN or infinite values per channel, left out of the other numbers.
     pub nan_count: [usize; 3],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 pub struct AlphaStats {
-    pub opaque_count: usize,      // alpha == 1.0
-    pub transparent_count: usize, // alpha <= cutoff
-    pub coverage: f64,            // fraction of pixels above the cutoff
+    // The three counts always add up to the number of pixels.
+    pub opaque_count: usize,      // alpha >= 1.0 (and above the cutoff)
+    pub partial_count: usize,     // everything else: cutoff < alpha < 1, or NaN alpha
+    pub transparent_count: usize, // alpha <= cutoff; 0 without a cutoff
+    pub coverage: f64,            // fraction of pixels that count in the stats
     pub min: f64,
     pub max: f64,
 }
@@ -65,51 +68,64 @@ pub trait Stats {
     fn std_dev(&self) -> Option<f64> {
         self.variance().map(f64::sqrt)
     }
+    /// NaN and infinite values: the ones every other method leaves out.
     fn count_nan(&self) -> usize;
+}
+
+/// The values as f64, without NaN / infinity (one NaN pixel in an EXR would make the
+/// average NaN). Allocates; fine for now, as each method is called once per channel.
+fn finite_values<T: Copy + Into<f64>>(values: &[T]) -> Vec<f64> {
+    values
+        .iter()
+        .map(|&v| v.into())
+        .filter(|v| v.is_finite())
+        .collect()
 }
 
 /// Works on any numeric slice: f32 pixels (0-1), or raw u8 / u16 data.
 /// Results are on the input's own scale: 0-1 for f32, 0-255 for u8, 0-65535 for u16.
+/// NaN and infinity are skipped everywhere (counted by `count_nan`); a slice with no finite
+/// values gives None, like an empty one.
 impl<T: Copy + Into<f64>> Stats for [T] {
     fn average(&self) -> Option<f64> {
-        if self.is_empty() {
+        let v = finite_values(self);
+        if v.is_empty() {
             return None;
         }
-        Some(self.iter().map(|&v| v.into()).sum::<f64>() / self.len() as f64)
+        Some(v.iter().sum::<f64>() / v.len() as f64)
     }
 
     /// Geometric mean: exp(mean(ln(v + epsilon))). Epsilon keeps black pixels from giving ln(0) = -inf.
-    // TODO(bug): epsilon assumes 0-1 data; on raw u8 / u16 it's meaningless ([0u8, 255] gives 0.16).
-    //            Scale it to the input range, or document that log_average expects 0-1 values.
+    /// Epsilon is in the input's units: 1e-4 suits 0-1 data; scale it for raw data
+    /// (1e-4 * 255 for u8, 1e-4 * 65535 for u16), or the black pixels weigh far too much.
     fn log_average(&self, epsilon: f64) -> Option<f64> {
-        if self.is_empty() {
+        let v = finite_values(self);
+        if v.is_empty() {
             return None;
         }
-        let sum_ln: f64 = self
-            .iter()
-            .map(|&v| (v.into().max(0.0) + epsilon).ln())
-            .sum();
-        Some((sum_ln / self.len() as f64).exp())
+        let sum_ln: f64 = v.iter().map(|&v| (v.max(0.0) + epsilon).ln()).sum();
+        Some((sum_ln / v.len() as f64).exp())
     }
 
     fn min_value(&self) -> Option<f64> {
-        self.iter().map(|&v| v.into()).reduce(f64::min)
+        finite_values(self).into_iter().reduce(f64::min)
     }
 
     fn max_value(&self) -> Option<f64> {
-        self.iter().map(|&v| v.into()).reduce(f64::max)
+        finite_values(self).into_iter().reduce(f64::max)
     }
 
     /// Uses select_nth_unstable on an f64 copy (no full sort).
     fn median(&self) -> Option<f64> {
-        if self.is_empty() {
+        let mut v = finite_values(self);
+        if v.is_empty() {
             return None;
         }
-        let mut v: Vec<f64> = self.iter().map(|&x| x.into()).collect();
+        let odd = v.len() % 2 == 1;
         let mid = v.len() / 2;
         let (lower_half, upper_mid, _) = v.select_nth_unstable_by(mid, f64::total_cmp);
         let upper_mid = *upper_mid;
-        if self.len() % 2 == 1 {
+        if odd {
             return Some(upper_mid);
         }
         let lower_mid = lower_half.iter().copied().reduce(f64::max)?;
@@ -117,20 +133,21 @@ impl<T: Copy + Into<f64>> Stats for [T] {
     }
 
     fn variance(&self) -> Option<f64> {
-        let mean = self.average()?;
+        let v = finite_values(self);
+        let mean = v.average()?;
         Some(
-            self.iter()
+            v.iter()
                 .map(|&v| {
-                    let d = v.into() - mean;
+                    let d = v - mean;
                     d * d
                 })
                 .sum::<f64>()
-                / self.len() as f64,
+                / v.len() as f64,
         )
     }
 
     fn count_nan(&self) -> usize {
-        self.iter().filter(|&&v| v.into().is_nan()).count()
+        self.iter().filter(|&&v| !v.into().is_finite()).count()
     }
 }
 
@@ -176,12 +193,21 @@ impl RgbStats {
 }
 
 impl AlphaStats {
-    /// Measured over all pixels, including transparent ones.
-    pub fn from_pixels(pixels: &[[f32; 4]], alpha_cutoff: f32) -> Option<Self> {
+    /// Measured over all pixels, including transparent ones. Same rule as `ImageStats`:
+    /// with no cutoff every pixel counts (coverage 1.0, no transparent pixels); min / max
+    /// still show whether the alpha channel has zeros.
+    pub fn from_pixels(pixels: &[[f32; 4]], alpha_cutoff: Option<f32>) -> Option<Self> {
         let alpha: Vec<f32> = pixels.iter().map(|p| p[3]).collect();
-        let transparent_count = alpha.iter().filter(|&&a| a <= alpha_cutoff).count();
+        let visible = |a: f32| alpha_cutoff.is_none_or(|c| is_visible(a, c));
+        let transparent_count = alpha
+            .iter()
+            .filter(|&&a| !a.is_nan() && !visible(a))
+            .count();
+        // `visible` too: with a cutoff of 1.0 or more, alpha 1.0 is transparent, not both.
+        let opaque_count = alpha.iter().filter(|&&a| a >= 1.0 && visible(a)).count();
         Some(Self {
-            opaque_count: alpha.iter().filter(|&&a| a >= 1.0).count(),
+            opaque_count,
+            partial_count: alpha.len() - opaque_count - transparent_count,
             transparent_count,
             coverage: (alpha.len() - transparent_count) as f64 / alpha.len() as f64,
             min: alpha.min_value()?,
@@ -199,16 +225,13 @@ pub struct ImageStats {
 }
 
 impl ImageStats {
-    // TODO: alpha mask: add --alpha-cutoff <value> and pass it here instead of None,
-    //       so transparent pixels can be left out of luminance / color (see TODO(bug) in stats.rs).
     /// `alpha_cutoff`: pixels with alpha at or below it are left out of rgb / luminance.
+    /// With `alpha_cutoff` None every pixel counts, alpha 0 included.
     // TODO(3): take width / height once noise is part of the report.
-    // TODO(bug): with alpha_cutoff None, rgb / luminance include every pixel (visible_count = all),
-    //            but AlphaStats gets a 0.0 cutoff, so coverage drops alpha-0 pixels. Use one rule for both.
     pub fn from_pixels(pixels: &[[f32; 4]], alpha_cutoff: Option<f32>) -> Option<Self> {
         let kept: Vec<&[f32; 4]> = pixels
             .iter()
-            .filter(|p| alpha_cutoff.is_none_or(|c| p[3] > c))
+            .filter(|p| alpha_cutoff.is_none_or(|c| is_visible(p[3], c)))
             .collect();
         let channel = |i: usize| kept.iter().map(|p| p[i]).collect::<Vec<f32>>();
         let lum: Vec<f32> = kept
@@ -219,7 +242,7 @@ impl ImageStats {
             visible_count: kept.len(),
             rgb: RgbStats::from_channels(&channel(0), &channel(1), &channel(2)),
             luminance: LuminanceStats::from_values(&lum),
-            alpha: AlphaStats::from_pixels(pixels, alpha_cutoff.unwrap_or(0.0))?,
+            alpha: AlphaStats::from_pixels(pixels, alpha_cutoff)?,
         })
     }
 }
@@ -237,15 +260,18 @@ impl<const N: usize> ChannelMean for [f32; N] {
 }
 
 /// Noise sigma from a high-pass residual: MAD * 1.4826, corrected for the 8-neighbour filter.
+/// None for an empty residual, like the Stats methods.
 // TODO(2): needs noise_residual (commented out at the bottom) to be usable on an image.
-// TODO(bug): panics on empty input (index out of bounds); return Option<f32> like the Stats methods.
-pub fn estimate_noise_sigma(residual: &[f32]) -> f32 {
+pub fn estimate_noise_sigma(residual: &[f32]) -> Option<f32> {
+    if residual.is_empty() {
+        return None;
+    }
     let mut v: Vec<f32> = residual.to_vec();
     v.sort_by(f32::total_cmp);
     let med = v[v.len() / 2];
     let mut dev: Vec<f32> = v.iter().map(|x| (x - med).abs()).collect();
     dev.sort_by(f32::total_cmp);
-    dev[dev.len() / 2] * 1.4826 / (9.0f32 / 8.0).sqrt()
+    Some(dev[dev.len() / 2] * 1.4826 / (9.0f32 / 8.0).sqrt())
 }
 
 /// True if a pixel's alpha is above the cutoff, i.e. it counts in the statistics.
@@ -286,11 +312,16 @@ pub struct Histograms {
     pub hi: f32,
     pub luminance: Vec<u64>,
     pub rgb: [Vec<u64>; 3],
+    /// Values outside lo..hi (HDR above 1.0, negative floats), left out of the bins.
+    pub luminance_outside: u64,
+    pub rgb_outside: [u64; 3],
 }
 
 pub const DEFAULT_BINS: usize = 256;
 
-/// Counts values into `bins` equal buckets between `lo` and `hi`; NaN / infinity skipped.
+/// Counts values into `bins` equal buckets between `lo` and `hi` (both included; `hi` goes in
+/// the last bin). NaN / infinity and values outside the range are skipped: count those with
+/// `count_outside`. Skipping them keeps an HDR from showing a fake spike at 1.0.
 pub fn histogram(values: impl IntoIterator<Item = f32>, bins: usize, lo: f32, hi: f32) -> Vec<u64> {
     let mut counts = vec![0u64; bins];
     if bins == 0 || hi <= lo {
@@ -300,11 +331,20 @@ pub fn histogram(values: impl IntoIterator<Item = f32>, bins: usize, lo: f32, hi
     let scale = bins as f32 / (hi - lo);
     let last = bins - 1;
 
-    for v in values.into_iter().filter(|v| v.is_finite()) {
-        let i = ((v - lo) * scale).max(0.0) as usize;
+    for v in values.into_iter().filter(|&v| (lo..=hi).contains(&v)) {
+        let i = ((v - lo) * scale) as usize;
         counts[i.min(last)] += 1;
     }
     counts
+}
+
+/// Finite values outside `lo..=hi`: the ones `histogram` leaves out (NaN / infinity aren't
+/// counted here; `Stats::count_nan` has those).
+pub fn count_outside(values: impl IntoIterator<Item = f32>, lo: f32, hi: f32) -> u64 {
+    values
+        .into_iter()
+        .filter(|&v| v.is_finite() && !(lo..=hi).contains(&v))
+        .count() as u64
 }
 
 impl Histograms {
@@ -316,37 +356,28 @@ impl Histograms {
         space: ColorSpace,
         bins: usize,
     ) -> Self {
-        let visible = |p: &&[f32; 4]| alpha_cutoff.is_none_or(|c| p[3] > c);
+        let visible = |p: &&[f32; 4]| alpha_cutoff.is_none_or(|c| is_visible(p[3], c));
         let encode = |v: f32| match space {
             ColorSpace::Srgb => v.linear_to_srgb(),
             ColorSpace::Linear => v,
         };
 
-        let channel = |i: usize| {
-            histogram(
-                pixels.iter().filter(visible).map(|p| encode(p[i])),
-                bins,
-                0.0,
-                1.0,
-            )
-        };
-
-        let luminance = histogram(
+        let channel_values = |i: usize| pixels.iter().filter(visible).map(move |p| encode(p[i]));
+        let luminance_values = || {
             pixels
                 .iter()
                 .filter(visible)
-                .map(|p| encode(LinearColor([p[0], p[1], p[2]]).luminance())),
-            bins,
-            0.0,
-            1.0,
-        );
+                .map(|p| encode(LinearColor([p[0], p[1], p[2]]).luminance()))
+        };
 
         Self {
             bins,
             lo: 0.0,
             hi: 1.0,
-            luminance,
-            rgb: [channel(0), channel(1), channel(2)],
+            luminance: histogram(luminance_values(), bins, 0.0, 1.0),
+            rgb: [0, 1, 2].map(|i| histogram(channel_values(i), bins, 0.0, 1.0)),
+            luminance_outside: count_outside(luminance_values(), 0.0, 1.0),
+            rgb_outside: [0, 1, 2].map(|i| count_outside(channel_values(i), 0.0, 1.0)),
         }
     }
 }

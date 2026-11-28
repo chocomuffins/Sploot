@@ -1,4 +1,4 @@
-use sploot_core::cache::CacheKey;
+use sploot_core::cache::{self, CacheKey};
 use sploot_core::stats::{DEFAULT_BINS, Histograms, ImageStats};
 use sploot_core::{ColorSpace, Compression, Quality, SPLOOT_VERSION};
 use std::path::{Path, PathBuf};
@@ -7,23 +7,6 @@ const CHECKER_TEXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../samples/sploot_checker.png"
 );
-
-#[test]
-fn hash_test() {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../samples/sploot_checker.png"
-    );
-
-    let path_hashed = blake3::hash(path.as_bytes());
-    println!("Path: {0}", path_hashed);
-
-    let modified_time = std::fs::metadata(path).expect("sample missing").modified();
-    println!("Last modified: {:?}", modified_time);
-
-    let version_hashed = blake3::hash(SPLOOT_VERSION.as_bytes());
-    println!("Version: {0}", version_hashed);
-}
 
 fn checker_key() -> CacheKey {
     let (path, file_size, modified) =
@@ -37,8 +20,8 @@ fn checker_key() -> CacheKey {
         height: 512,
         sploot_version: SPLOOT_VERSION.to_string(),
         color_space: ColorSpace::Srgb,
-        compression: Compression::Bc1,
-        quality: Quality::Normal,
+        compression: None,
+        quality: None,
         mip_level: 0,
         bins: DEFAULT_BINS,
         alpha_cutoff: None,
@@ -92,9 +75,15 @@ fn file_stem_changes_with_settings() {
         bins: 64,
         ..a.clone()
     };
+    let e = CacheKey {
+        compression: Some(Compression::Bc7),
+        quality: Some(Quality::Slow),
+        ..a.clone()
+    };
     assert_ne!(a.file_stem(), b.file_stem());
     assert_ne!(a.file_stem(), c.file_stem());
     assert_ne!(a.file_stem(), d.file_stem());
+    assert_ne!(a.file_stem(), e.file_stem());
 }
 
 #[test]
@@ -142,4 +131,57 @@ fn fingerprint_changes_when_file_changes() {
     let after = CacheKey::fingerprint(&file).unwrap();
     assert_eq!(before.0, after.0, "same path");
     assert_ne!(before.1, after.1, "different size");
+}
+
+#[test]
+fn remove_old_versions_keeps_the_current_one() {
+    let parent = temp_dir("old_versions");
+    for name in ["0.1.50", "0.1.51", "notes"] {
+        std::fs::create_dir(parent.join(name)).unwrap();
+    }
+    std::fs::write(parent.join("0.1.49"), b"a file, not a folder").unwrap();
+
+    cache::remove_old_versions(&parent.join("0.1.51"));
+
+    assert!(!parent.join("0.1.50").exists(), "old version removed");
+    assert!(parent.join("0.1.51").exists(), "current version kept");
+    assert!(
+        parent.join("notes").exists(),
+        "folder that isn't a version kept"
+    );
+    assert!(parent.join("0.1.49").exists(), "files kept");
+}
+
+#[test]
+fn for_stats_fills_in_the_stats_settings() {
+    let key = CacheKey::for_stats(
+        Path::new(CHECKER_TEXTURE),
+        ColorSpace::Srgb,
+        Some(0.5),
+        512,
+        512,
+    )
+    .unwrap();
+    assert_eq!(key.alpha_cutoff, Some(0.5f32.to_bits()));
+    assert_eq!(key.compression, None);
+    assert_eq!(key.quality, None);
+    assert_eq!(key.mip_level, 0);
+    assert_eq!(key.bins, DEFAULT_BINS);
+    assert_eq!(key.sploot_version, SPLOOT_VERSION);
+    assert!(key.path.is_absolute(), "path is canonicalized");
+}
+
+#[test]
+fn for_stats_on_a_missing_file_is_an_error() {
+    let missing = Path::new(CHECKER_TEXTURE).with_file_name("does_not_exist.png");
+    assert!(CacheKey::for_stats(&missing, ColorSpace::Srgb, None, 1, 1).is_err());
+}
+
+/// A half-written or hand-edited cache file is a miss, not a crash.
+#[test]
+fn corrupt_cache_file_is_a_miss() {
+    let dir = temp_dir("corrupt");
+    let key = checker_key();
+    std::fs::write(dir.join(format!("{}.json", key.file_stem())), "{ not json").unwrap();
+    assert_eq!(key.load(&dir), None);
 }

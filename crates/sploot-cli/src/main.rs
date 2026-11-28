@@ -1,5 +1,6 @@
 use clap::{Args, Parser, Subcommand};
 use sploot_core::cache::{self, CacheKey};
+use sploot_core::report::{self, LumaReport};
 use sploot_core::stats::{DEFAULT_BINS, Histograms, ImageStats};
 use sploot_core::{ColorSpace, linear_to_srgb_u8, load, rgb_to_hex};
 use std::io::IsTerminal;
@@ -28,6 +29,7 @@ enum Command {
 #[derive(Args, Debug)]
 struct LumaArgs {
     /// Texture file or folder
+    // TODO(bug): the help says "or folder", but a folder errors until batch mode exists.
     // TODO: batch mode: when input is a folder, run every texture in it (one row per file)
     //       and add --csv for a spreadsheet-friendly table. Only single files work today.
     // TODO: compare: accept several files (or mips) and print their stats side by side,
@@ -37,7 +39,7 @@ struct LumaArgs {
     #[command(flatten)]
     color: ColorSpaceArgs,
 
-    /// Machine-readable output
+    /// Also save the results as JSON next to the image (<file>.json)
     #[arg(long)]
     json: bool,
 
@@ -72,6 +74,9 @@ impl ColorSpaceArgs {
     }
 }
 
+// TODO(bug): returning the error from main prints it in Debug form (`Error: "..."` with quotes;
+//            a missing file prints IoError(Os { .. }) with no path). Print it with {e} and the
+//            path, then std::process::exit(1).
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
 
@@ -96,6 +101,9 @@ fn luma(args: &LumaArgs) -> Result<(), Box<dyn std::error::Error>> {
     let (width, height, format) = load::header(&args.input)?;
     let key = CacheKey::for_stats(&args.input, color_space, alpha_cutoff, width, height)?;
     let cache_dir = cache::default_dir();
+    if let Some(dir) = &cache_dir {
+        cache::remove_old_versions(dir);
+    }
 
     let cached = if skip_cache {
         None
@@ -148,6 +156,9 @@ fn luma(args: &LumaArgs) -> Result<(), Box<dyn std::error::Error>> {
                 "Luminance", "linear", "sRGB 8-bit"
             );
             println!("├{:─<15}┼{:─>15}┼{:─>16}┤", "", "", "");
+            // TODO(bug): for --linear sources the "sRGB 8-bit" column misleads: a roughness map
+            //            storing 128 shows 188. Show v * 255 for linear sources (same for the
+            //            Average color table).
             for (label, v) in [
                 ("average", l.average),
                 ("log-average", l.log_average),
@@ -163,6 +174,14 @@ fn luma(args: &LumaArgs) -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
             println!("│ {:<13} │ {:>13.4} │ {:>14} │", "std dev", l.std_dev, "");
+            if l.nan_count > 0 {
+                println!(
+                    "│ {:<13} │ {:>13} │ {:>14} │",
+                    "NaN / inf",
+                    thousands(l.nan_count),
+                    "left out"
+                );
+            }
             println!("└{:─<15}┴{:─>15}┴{:─>16}┘", "", "", "");
         }
         None => println!("Luminance: no visible pixels"),
@@ -222,11 +241,37 @@ fn luma(args: &LumaArgs) -> Result<(), Box<dyn std::error::Error>> {
     );
     println!(
         "│ {:<13} │ {:>30} │",
+        "partial",
+        thousands(stats.alpha.partial_count)
+    );
+    println!(
+        "│ {:<13} │ {:>30} │",
         "transparent",
         thousands(stats.alpha.transparent_count)
     );
     println!("└{:─<15}┴{:─>32}┘", "", "");
     println!();
+
+    if args.json {
+        let report = LumaReport::new(
+            &args.input,
+            (width, height),
+            format,
+            color_space,
+            alpha_cutoff,
+            stats,
+            histograms,
+        );
+        // Unlike the cache (optional, so only a warning), the user asked for this file:
+        // failing to write it is an error and sploot exits with a non-zero code.
+        let path = report::write_json(&args.input, &report).map_err(|e| {
+            format!(
+                "couldn't write {}: {e}",
+                report::json_path(&args.input).display()
+            )
+        })?;
+        println!("JSON saved to {}", path.display());
+    }
 
     Ok(())
 }
@@ -274,7 +319,24 @@ fn print_histograms(h: &Histograms, space: ColorSpace) {
     }
 
     println!("│   │ {:<20}{:^3}{:>19} │", "0", "0.5", "1");
-    println!("└───┴{:─<44}┘", "");
+
+    // Values above 1.0 (HDR) or below 0 aren't in the bins; say how many there are.
+    let outside = [
+        ("L", h.luminance_outside),
+        ("R", h.rgb_outside[0]),
+        ("G", h.rgb_outside[1]),
+        ("B", h.rgb_outside[2]),
+    ];
+    if outside.iter().any(|&(_, n)| n > 0) {
+        println!("├───┴{:─<44}┤", "");
+        println!("│ {:<46} │", "Outside 0-1, not in the bins:");
+        for (label, n) in outside {
+            println!("│ {:<13} {:>32} │", label, thousands(n as usize));
+        }
+        println!("└{:─<48}┘", "");
+    } else {
+        println!("└───┴{:─<44}┘", "");
+    }
     println!();
 }
 
@@ -307,6 +369,8 @@ fn bar_graph(counts: &[u64], width: usize) -> String {
         .collect()
 }
 
+// TODO(bug): assumes 24-bit color. Terminals without it (older macOS Terminal.app) show wrong
+//            colors for the swatch and histogram. Check COLORTERM for "truecolor" / "24bit".
 /// True when the terminal can show colors (stdout is a terminal and NO_COLOR isn't set).
 fn use_color() -> bool {
     std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none()

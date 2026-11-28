@@ -127,7 +127,6 @@ fn white_stays_white_through_acescg() {
 fn color_space_display() {
     assert_eq!(ColorSpace::Srgb.to_string(), "sRGB");
     assert_eq!(ColorSpace::Linear.to_string(), "linear");
-    // f.pad means width and alignment work like they do for strings.
     assert_eq!(format!("{:<8}|", ColorSpace::Linear), "linear  |");
     assert_eq!(format!("{:>6}", ColorSpace::Srgb), "  sRGB");
 }

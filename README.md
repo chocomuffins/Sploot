@@ -64,6 +64,7 @@ or, with the binary on your path:
 sploot luma <file> --srgb     # 8-bit albedo, UI, anything authored in sRGB
 sploot luma <file> --linear   # data maps (normal, roughness, masks) and float sources
 sploot luma <file> --srgb --alpha-cutoff 0.5   # leave out pixels with alpha <= 0.5
+sploot luma <file> --srgb --json   # also save the results as <file>.json next to the image
 ```
 
 One of `--srgb` / `--linear` is required: sploot (currently) does not guess the color space silently.
@@ -78,10 +79,20 @@ _Output of `sploot luma samples/TCom_Plant_PeaceLily01_512_albedo.png --srgb --a
 The report shows:
 
 - **Header:** size, storage format, how it was decoded, pixel count, and `cached` when the result came from the cache.
-- **Luminance:** average, log-average, median, min, max and std dev, in linear and as the matching sRGB 8-bit value.
+- **Luminance:** average, log-average, median, min, max and std dev, in linear and as the matching sRGB 8-bit value. NaN / infinite pixels are left out and counted in a `NaN / inf` row.
 - **Average color:** linear RGB, sRGB 8-bit, a color swatch (when the terminal supports true color and `NO_COLOR` isn't set) and the HEX value.
-- **Histogram:** luminance and R / G / B as bar graphs from 0 to 1 (sRGB-encoded with `--srgb`).
-- **Alpha:** coverage and opaque / transparent pixel counts.
+- **Histogram:** luminance and R / G / B as bar graphs from 0 to 1 (sRGB-encoded with `--srgb`). Values outside 0–1 (HDR) aren't binned; their count is shown under the graph.
+- **Alpha:** coverage and opaque / partial / transparent pixel counts (they add up to the total). Without `--alpha-cutoff` every pixel counts, so coverage is 100%.
+
+### JSON output
+
+`--json` prints the report as usual and also saves everything it measured to a JSON file next to the image, for scripts and spreadsheets:
+
+- `textures/rock.png` gets `textures/rock.png.json`. The full file name is kept, so `rock.png` and `rock.tga` in the same folder each get their own file.
+- The file holds the image name, size, format, color space, alpha cutoff, sploot version, all the stats and the full histograms (`DEFAULT_BINS` counts per channel).
+- An existing `.json` is replaced, so running again refreshes it. It's written to a `.tmp` file first and then renamed, so an interrupted run never leaves half a file.
+- If the folder can't be written to, sploot reports an error and exits with a non-zero code (the table is still printed first).
+- Values that aren't finite numbers (NaN / infinity) are written as `null`, since JSON has no NaN.
 
 ### Cache
 
@@ -90,6 +101,8 @@ An entry is reused only when the file (path, size, modified time) and the settin
 
 - Location: the OS cache folder, e.g. `~/Library/Caches/com.chocomuffins.Sploot/<version>/` on macOS.
 - `--no-cache` measures again instead of using a cached result (the cache is still updated).
+- Folders left by older sploot versions are removed automatically.
+- An entry sploot can't read (for example one written before the cache format changed) is ignored, and the file is measured again.
 - Safe to delete at any time.
 
 ---
@@ -109,10 +122,10 @@ Legend: ✅ done · 🚧 in progress · ⬜ planned
 | ✅     | Explicit color space handling (`--srgb` / `--linear`), never guess silently                             |
 | ⬜     | Detect color space from file metadata when no flag is given (explicit flag always wins)                 |
 | ✅     | Plain-text report (tables)                                                                              |
-| ⬜     | JSON output (`--json`)                                                                                  |
+| ✅     | JSON output (`--json`), saved next to the image as `<file>.json`                                        |
 | ⬜     | Write diff / heatmap images to disk                                                                     |
 | ✅     | Cache results in the OS cache folder (`sploot luma`), keyed by file fingerprint and settings            |
-| 🚧     | Tests: cache done; color partly; stats, luminance, load to do (metrics, mips once they exist)           |
+| 🚧     | Tests: cache, color, stats, luminance, load (PNG), report (JSON) done; DDS loading, metrics, mips later |
 
 ### 1. Mipmap comparison
 
@@ -163,6 +176,8 @@ Legend: ✅ done · 🚧 in progress · ⬜ planned
 
 ### 4. Image previewer
 
+The previewer will be built with [`egui`](https://github.com/emilk/egui) (through `eframe`). I picked it because it's stable, well documented and easy to learn, and it handles custom image textures and plots well, which is most of what the previewer needs. I also looked at GPUI, but it's less stable for now.
+
 | Status | Item                                                                |
 | ------ | ------------------------------------------------------------------- |
 | ⬜     | Open a texture in a preview window (`sploot view`)                  |
@@ -184,7 +199,7 @@ Legend: ✅ done · 🚧 in progress · ⬜ planned
 | Status | Item                                                                                                                                                                                          |
 | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | ⬜     | Percentiles (1st / 99th) as a robust min / max for HDR                                                                                                                                        |
-| ⬜     | Count infinities next to NaNs                                                                                                                                                                 |
+| ⬜     | Count infinities separately from NaNs (one `NaN / inf` count today)                                                                                                                           |
 | ⬜     | Write-up: foliage and fence shimmer. Coverage-preserving mips, alpha sharpening with screen-space derivatives, alpha-to-coverage vs. hashed / dithered alpha, and how each interacts with TAA |
 | ⬜     | _Add new ideas here_                                                                                                                                                                          |
 
@@ -194,10 +209,11 @@ Marked `TODO(bug)` in the code.
 
 | Where                              | Issue                                                                                                                                 |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `sploot luma`                      | With no alpha cutoff, luminance and color include every pixel, but alpha coverage leaves out alpha-0 pixels, so the two can disagree. |
-| `sploot luma --json`               | The flag is accepted but does nothing yet; the report is always the plain-text tables.                                                |
-| `stats.rs`, `log_average`          | The epsilon assumes 0–1 values; on raw 8-bit or 16-bit data the result is wrong. The CLI always passes 0–1, so it isn't affected.     |
-| `stats.rs`, `estimate_noise_sigma` | Panics on empty input. Not reachable from the CLI yet.                                                                                |
+| `sploot luma <folder>`             | The help says "file or folder", but a folder gives an error. Batch mode isn't built yet.                                            |
+| `sploot luma --linear`             | The "sRGB 8-bit" column shows sRGB-encoded values: a roughness map storing 128 shows 188.                                            |
+| `sploot` errors                    | Errors print in Rust's debug form (with quotes, or `IoError(Os { .. })` without the file path).                                       |
+| Terminal colors                    | 24-bit color is assumed; terminals without it (older macOS Terminal.app) show wrong colors for the swatch and histogram.              |
+| Large files (to check)             | Untested: an 8K 16-bit or float image may hit the image crate's default memory limit and fail to load.                                |
 
 ---
 
@@ -247,15 +263,34 @@ cd sploot
 cargo build --release
 ```
 
-The binary ends up in `target/release/sploot`.
+The binary ends up in `target/release/sploot`. Building needs Rust 1.88 or newer.
+
+`cargo build --release --no-default-features` gives a CLI-only build without the previewer crate.
 
 ```sh
 cargo run -- luma <file> --srgb   # run the CLI (sploot-cli is the default member)
 cargo test --workspace            # run all tests (plain `cargo test` only covers the CLI)
-cargo fmt --all && cargo clippy --workspace --all-targets
+cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 CI runs fmt, clippy and tests on macOS, Windows and Ubuntu.
+
+### Tests
+
+The tests are in `sploot-core`, in two places:
+
+- **Integration tests** in `crates/sploot-core/tests/`, one file per module (`color.rs`, `stats.rs`, `load.rs`, ...). Each file is built as its own small program that uses sploot-core like the CLI does, through its public API only. Tests that need images load them from `samples/`.
+- **Unit tests** inside the source file, in a `#[cfg(test)] mod tests` block at the bottom (see `src/cache.rs`). They can reach private functions, and are only compiled for `cargo test`.
+
+```sh
+cargo test --workspace                          # everything
+cargo test -p sploot-core --test stats          # one test file (tests/stats.rs)
+cargo test -p sploot-core histogram             # tests whose name contains "histogram"
+cargo test -p sploot-core -- --nocapture        # show println! output
+cargo test -p sploot-core -- --ignored          # only the known-bug tests (these fail for now)
+```
+
+Tests marked `#[ignore = "known ..."]` describe how the code should behave once a `TODO(bug)` is fixed. They're skipped in a normal run so CI stays green; when you fix the bug, remove the `#[ignore]` line and the test guards the fix from then on.
 
 ### Releasing
 
@@ -275,9 +310,9 @@ The Release workflow checks that the tag matches the Cargo version, then runs th
 ```
 crates/
   sploot-core/   library: color (sRGB <-> linear, luminance), stats, load, metrics
-                 + cache; mips, compress, heatmap: planned (TODOs only)
+                 + cache, report (--json files); mips, compress, heatmap: planned (TODOs only)
   sploot-cli/    the `sploot` binary
-  sploot-gui/    previewer (placeholder for now)
+  sploot-gui/    previewer, built on eframe / egui (placeholder for now)
 samples/         test textures and DDS files (see samples/README.md)
 tools/           scripts that generate the test textures
 assets/          icon, screenshots
@@ -289,18 +324,18 @@ assets/          icon, screenshots
 
 In use, added for upcoming work, and candidates (not commitments).
 
-| Purpose                              | Crate                              | Status               |
-| ------------------------------------ | ---------------------------------- | -------------------- |
-| CLI arguments                        | `clap`                             | in use (cli)         |
-| Common image formats, EXR / HDR      | `image`                            | in use (core: load)  |
-| Parallelism                          | `rayon` (via `image`)              | in use               |
-| Cache file names (hash of the key)   | `blake3`                           | in use (core: cache) |
-| Cache files; `--json` output later   | `serde`, `serde_json`              | in use (core: cache) |
-| DDS reading + BC encoding / decoding | `image_dds`                        | added, not used yet  |
-| OS cache folder                      | `directories`                      | in use (core: cache) |
-| Resampling filters                   | `fast_image_resize` or hand-rolled | candidate            |
-| Preview window                       | `eframe` / `egui`                  | candidate            |
-| In-terminal preview                  | `viuer`                            | candidate            |
+| Purpose                              | Crate                              | Status                       |
+| ------------------------------------ | ---------------------------------- | ---------------------------- |
+| CLI arguments                        | `clap`                             | in use (cli)                 |
+| Common image formats, EXR / HDR      | `image`                            | in use (core: load)          |
+| Parallelism                          | `rayon` (via `image`)              | in use                       |
+| Cache file names (hash of the key)   | `blake3`                           | in use (core: cache)         |
+| Cache files, `--json` output         | `serde`, `serde_json`              | in use (core: cache, report) |
+| DDS reading + BC encoding / decoding | `image_dds`                        | added, not used yet          |
+| OS cache folder                      | `directories`                      | in use (core: cache)         |
+| Resampling filters                   | `fast_image_resize` or hand-rolled | candidate                    |
+| Preview window                       | `eframe` / `egui`                  | chosen, not added            |
+| In-terminal preview                  | `viuer`                            | candidate                    |
 
 ---
 

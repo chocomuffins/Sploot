@@ -20,8 +20,10 @@ pub struct CacheKey {
     pub height: u32,
     pub sploot_version: String,
     pub color_space: ColorSpace,
-    pub compression: Compression,
-    pub quality: Quality,
+    /// None for results that aren't encoded (stats).
+    pub compression: Option<Compression>,
+    /// None for results that aren't encoded (stats).
+    pub quality: Option<Quality>,
     pub mip_level: u8,
     pub bins: usize,
     /// Alpha cutoff as `f32::to_bits`, or None; f32 can't be Eq / Hash.
@@ -33,6 +35,31 @@ pub fn default_dir() -> Option<PathBuf> {
     let dirs = directories::ProjectDirs::from("com", "chocomuffins", "Sploot")?;
 
     Some(dirs.cache_dir().join(SPLOOT_VERSION))
+}
+
+/// Deletes the cache folders other sploot versions left next to `current` (e.g. `0.1.50` when
+/// running 0.1.51). Only folders named like a version are touched. Errors are ignored: the
+/// cache is optional.
+pub fn remove_old_versions(current: &Path) {
+    let Some(parent) = current.parent() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+        let is_version = entry.file_name().to_str().is_some_and(looks_like_version);
+        if is_dir && is_version && path != current {
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
+}
+
+/// "0.1.51" -> true, "notes" -> false.
+fn looks_like_version(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_digit() || c == '.')
 }
 
 /// On-disk file: key + results.
@@ -75,9 +102,8 @@ impl CacheKey {
             height,
             sploot_version: SPLOOT_VERSION.to_string(),
             color_space,
-            // Placeholders: stats aren't compressed.
-            compression: Compression::Bc1,
-            quality: Quality::Normal,
+            compression: None,
+            quality: None,
             mip_level: 0,
             bins: DEFAULT_BINS,
             alpha_cutoff: alpha_cutoff.map(f32::to_bits),
@@ -107,5 +133,22 @@ impl CacheKey {
         let text = std::fs::read_to_string(path).ok()?;
         let entry: CacheEntry = serde_json::from_str(&text).ok()?;
         (entry.key == *self).then_some((entry.stats, entry.histograms))
+    }
+}
+
+// Unit tests live next to the code, so they can reach private items like `looks_like_version`.
+// `#[cfg(test)]` means this module is only compiled for `cargo test`, never into the binary.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_names() {
+        assert!(looks_like_version("0.1.51"));
+        assert!(looks_like_version("1"));
+        assert!(!looks_like_version(""));
+        assert!(!looks_like_version("notes"));
+        assert!(!looks_like_version("v0.1.51"));
+        assert!(!looks_like_version("0.1.51-beta"));
     }
 }
