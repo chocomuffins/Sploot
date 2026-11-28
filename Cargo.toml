@@ -4,7 +4,7 @@ members = ["crates/*"]
 default-members = ["crates/sploot-cli"]
 
 [workspace.package]
-version = "0.1.51"
+version = "0.1.6"
 edition = "2024"
 # let-chains need 1.88
 rust-version = "1.88"
