@@ -2,9 +2,10 @@ use clap::{Args, Parser, Subcommand};
 use sploot_core::cache::{self, CacheKey};
 use sploot_core::report::{self, LumaReport};
 use sploot_core::stats::{DEFAULT_BINS, Histograms, ImageStats};
-use sploot_core::{ColorSpace, linear_to_srgb_u8, load, rgb_to_hex};
+use sploot_core::{ColorSpace, linear_to_stored_u8, load, rgb_to_hex};
 use std::io::IsTerminal;
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 /// Low to the ground, close to the pixels.
 #[derive(Parser, Debug)]
@@ -28,8 +29,7 @@ enum Command {
 
 #[derive(Args, Debug)]
 struct LumaArgs {
-    /// Texture file or folder
-    // TODO(bug): the help says "or folder", but a folder errors until batch mode exists.
+    /// Texture file
     // TODO: batch mode: when input is a folder, run every texture in it (one row per file)
     //       and add --csv for a spreadsheet-friendly table. Only single files work today.
     // TODO: compare: accept several files (or mips) and print their stats side by side,
@@ -50,6 +50,10 @@ struct LumaArgs {
     /// Leave out pixels with alpha at or below this value (0-1)
     #[arg(long)]
     alpha_cutoff: Option<f32>,
+
+    /// Measure every pixel, also when the longest side is over 4096 (needs a lot more memory)
+    #[arg(long)]
+    full_res: bool,
 }
 
 // --srgb / --linear: exactly one is required.
@@ -74,16 +78,21 @@ impl ColorSpaceArgs {
     }
 }
 
-// TODO(bug): returning the error from main prints it in Debug form (`Error: "..."` with quotes;
-//            a missing file prints IoError(Os { .. }) with no path). Print it with {e} and the
-//            path, then std::process::exit(1).
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> ExitCode {
     let cli = Cli::parse();
 
-    match cli.command {
-        Command::Luma(args) => luma(&args)?,
+    let result = match cli.command {
+        Command::Luma(args) => luma(&args),
+    };
+
+    // Returning the error from main would print it in Debug form, so print it here with {e}.
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
     }
-    Ok(())
 }
 
 fn luma(args: &LumaArgs) -> Result<(), Box<dyn std::error::Error>> {
@@ -97,9 +106,25 @@ fn luma(args: &LumaArgs) -> Result<(), Box<dyn std::error::Error>> {
         return Err("--alpha-cutoff must be between 0 and 1".into());
     }
 
+    if args.input.is_dir() {
+        return Err(format!(
+            "{} is a folder; sploot luma only takes a single file for now",
+            args.input.display()
+        )
+        .into());
+    }
+
     // Header only: enough for the cache key and the table header, without decoding.
     let (width, height, format) = load::header(&args.input)?;
-    let key = CacheKey::for_stats(&args.input, color_space, alpha_cutoff, width, height)?;
+    let max_side = (!args.full_res).then_some(load::STATS_MAX_SIDE);
+    let measured = load::capped_size(width, height, max_side);
+    let key = CacheKey::for_stats(
+        &args.input,
+        color_space,
+        alpha_cutoff,
+        (width, height),
+        measured,
+    )?;
     let cache_dir = cache::default_dir();
     if let Some(dir) = &cache_dir {
         cache::remove_old_versions(dir);
@@ -116,7 +141,7 @@ fn luma(args: &LumaArgs) -> Result<(), Box<dyn std::error::Error>> {
     let (stats, histograms) = match cached {
         Some(hit) => hit,
         None => {
-            let img = load::load(&args.input, color_space)?;
+            let img = load::load_capped(&args.input, color_space, max_side)?;
 
             let stats =
                 ImageStats::from_pixels(&img.pixels, alpha_cutoff).ok_or("image has no pixels")?;
@@ -136,14 +161,25 @@ fn luma(args: &LumaArgs) -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
+    // sRGB sources: the sRGB-encoded value. Linear sources: the stored value, not re-encoded.
+    let (label_8bit, label_color) = match color_space {
+        ColorSpace::Srgb => ("sRGB 8-bit", "sRGB color"),
+        ColorSpace::Linear => ("8-bit", "color"),
+    };
+
     println!("{}", args.input.display());
     println!(
-        "{} x {} | {} | decoded as {} | {} pixels{}",
+        "{} x {}{} | {} | decoded as {} | {} pixels{}",
         width,
         height,
+        if measured == (width, height) {
+            String::new()
+        } else {
+            format!(", measured at {} x {}", measured.0, measured.1)
+        },
         format,
         color_space,
-        thousands(width as usize * height as usize),
+        thousands(measured.0 as usize * measured.1 as usize),
         if from_cache { " | cached" } else { "" }
     );
     println!();
@@ -153,12 +189,9 @@ fn luma(args: &LumaArgs) -> Result<(), Box<dyn std::error::Error>> {
             println!("┌{:─<15}┬{:─>15}┬{:─>16}┐", "", "", "");
             println!(
                 "│ {:<13} │ {:>13} │ {:>14} │",
-                "Luminance", "linear", "sRGB 8-bit"
+                "Luminance", "linear", label_8bit
             );
             println!("├{:─<15}┼{:─>15}┼{:─>16}┤", "", "", "");
-            // TODO(bug): for --linear sources the "sRGB 8-bit" column misleads: a roughness map
-            //            storing 128 shows 188. Show v * 255 for linear sources (same for the
-            //            Average color table).
             for (label, v) in [
                 ("average", l.average),
                 ("log-average", l.log_average),
@@ -170,7 +203,7 @@ fn luma(args: &LumaArgs) -> Result<(), Box<dyn std::error::Error>> {
                     "│ {:<13} │ {:>13.4} │ {:>14} │",
                     label,
                     v,
-                    linear_to_srgb_u8(v as f32)
+                    linear_to_stored_u8(v as f32, color_space)
                 );
             }
             println!("│ {:<13} │ {:>13.4} │ {:>14} │", "std dev", l.std_dev, "");
@@ -190,7 +223,7 @@ fn luma(args: &LumaArgs) -> Result<(), Box<dyn std::error::Error>> {
 
     if let Some(rgb) = stats.rgb {
         let avg = rgb.average_color().0;
-        let [r8, g8, b8] = avg.map(linear_to_srgb_u8);
+        let rgb8 = avg.map(|c| linear_to_stored_u8(c, color_space));
         println!("┌{:─<15}┬{:─>10}┬{:─>10}┬{:─>10}┐", "", "", "", "");
         println!(
             "│ {:<13} │ {:>8} │ {:>8} │ {:>8} │",
@@ -203,20 +236,20 @@ fn luma(args: &LumaArgs) -> Result<(), Box<dyn std::error::Error>> {
         );
         println!(
             "│ {:<13} │ {:>8} │ {:>8} │ {:>8} │",
-            "sRGB 8-bit", r8, g8, b8
+            label_8bit, rgb8[0], rgb8[1], rgb8[2]
         );
 
-        let block = swatch(avg);
+        let block = swatch(rgb8);
         if !block.is_empty() {
             println!(
                 "│ {:<13} │ {block}{:>4} │ {:>8} │ {:>8} │",
-                "sRGB color", "", "", ""
+                label_color, "", "", ""
             );
         }
         println!(
             "│ {:<13} │ {:>8} │ {:>8} │ {:>8} │",
             "Hex",
-            rgb_to_hex([r8, g8, b8]),
+            rgb_to_hex(rgb8),
             "",
             ""
         );
@@ -253,15 +286,19 @@ fn luma(args: &LumaArgs) -> Result<(), Box<dyn std::error::Error>> {
     println!();
 
     if args.json {
-        let report = LumaReport::new(
-            &args.input,
-            (width, height),
-            format,
-            color_space,
-            alpha_cutoff,
-            stats,
-            histograms,
-        );
+        let report = LumaReport {
+            measured_width: measured.0,
+            measured_height: measured.1,
+            ..LumaReport::new(
+                &args.input,
+                (width, height),
+                format,
+                color_space,
+                alpha_cutoff,
+                stats,
+                histograms,
+            )
+        };
         // Unlike the cache (optional, so only a warning), the user asked for this file:
         // failing to write it is an error and sploot exits with a non-zero code.
         let path = report::write_json(&args.input, &report).map_err(|e| {
@@ -369,11 +406,20 @@ fn bar_graph(counts: &[u64], width: usize) -> String {
         .collect()
 }
 
-// TODO(bug): assumes 24-bit color. Terminals without it (older macOS Terminal.app) show wrong
-//            colors for the swatch and histogram. Check COLORTERM for "truecolor" / "24bit".
-/// True when the terminal can show colors (stdout is a terminal and NO_COLOR isn't set).
+/// True when the terminal can show 24-bit colors and NO_COLOR isn't set.
 fn use_color() -> bool {
-    std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none()
+    std::io::stdout().is_terminal()
+        && std::env::var_os("NO_COLOR").is_none()
+        && has_truecolor(
+            std::env::var("COLORTERM").ok().as_deref(),
+            std::env::var_os("WT_SESSION").is_some(),
+        )
+}
+
+/// Terminals with 24-bit color set COLORTERM. Windows Terminal supports it too, but only sets
+/// WT_SESSION. Others (older macOS Terminal.app) would show wrong colors, so they get none.
+fn has_truecolor(colorterm: Option<&str>, windows_terminal: bool) -> bool {
+    windows_terminal || matches!(colorterm, Some("truecolor" | "24bit"))
 }
 
 /// `text` in the given sRGB color, if the terminal can show it.
@@ -384,11 +430,24 @@ fn colored(text: &str, [r, g, b]: [u8; 3]) -> String {
     format!("\x1b[38;2;{r};{g};{b}m{text}\x1b[0m")
 }
 
-/// A small block in the given linear color, if the terminal can show it (and NO_COLOR isn't set).
-fn swatch(linear_rgb: [f32; 3]) -> String {
+/// A small block in the given 8-bit color, if the terminal can show it.
+fn swatch([r, g, b]: [u8; 3]) -> String {
     if !use_color() {
         return String::new();
     }
-    let [r, g, b] = linear_rgb.map(linear_to_srgb_u8);
     format!("\x1b[48;2;{r};{g};{b}m    \x1b[0m")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truecolor_needs_colorterm_or_windows_terminal() {
+        assert!(has_truecolor(Some("truecolor"), false));
+        assert!(has_truecolor(Some("24bit"), false));
+        assert!(has_truecolor(None, true));
+        assert!(!has_truecolor(None, false));
+        assert!(!has_truecolor(Some("yes"), false));
+    }
 }

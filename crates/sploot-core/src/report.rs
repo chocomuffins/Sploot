@@ -14,6 +14,9 @@ pub struct LumaReport {
     pub image: String,
     pub width: u32,
     pub height: u32,
+    /// Size the stats were measured at: smaller than width / height when the 4K cap applied.
+    pub measured_width: u32,
+    pub measured_height: u32,
     pub format: String,
     pub color_space: ColorSpace,
     pub alpha_cutoff: Option<f32>,
@@ -23,6 +26,7 @@ pub struct LumaReport {
 }
 
 impl LumaReport {
+    /// A report measured at full size; set `measured_width` / `measured_height` if it wasn't.
     pub fn new(
         image: &Path,
         (width, height): (u32, u32),
@@ -39,6 +43,8 @@ impl LumaReport {
                 .unwrap_or_default(),
             width,
             height,
+            measured_width: width,
+            measured_height: height,
             format: format.to_string(),
             color_space,
             alpha_cutoff,

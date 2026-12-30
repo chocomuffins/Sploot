@@ -107,6 +107,15 @@ pub fn linear_to_srgb_u8(c: f32) -> u8 {
     (c.linear_to_srgb().clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
+/// A linear value as the 8-bit number the source file would store: sRGB-encoded for sRGB sources,
+/// plain `v * 255` for linear ones (a roughness map storing 128 gives 128, not 188).
+pub fn linear_to_stored_u8(c: f32, space: ColorSpace) -> u8 {
+    match space {
+        ColorSpace::Srgb => linear_to_srgb_u8(c),
+        ColorSpace::Linear => (c.clamp(0.0, 1.0) * 255.0).round() as u8,
+    }
+}
+
 /// A color as stored: sRGB-encoded. Decode with `to_linear` before doing math on it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SrgbColor(pub [f32; 3]);

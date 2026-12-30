@@ -18,6 +18,10 @@ pub struct CacheKey {
     pub modified: SystemTime,
     pub width: u32,
     pub height: u32,
+    /// Size the stats were measured at: smaller than width / height when the 4K cap applied.
+    /// Images under the cap give the same key with and without --full-res.
+    pub measured_width: u32,
+    pub measured_height: u32,
     pub sploot_version: String,
     pub color_space: ColorSpace,
     /// None for results that aren't encoded (stats).
@@ -89,8 +93,8 @@ impl CacheKey {
         path: &Path,
         color_space: ColorSpace,
         alpha_cutoff: Option<f32>,
-        width: u32,
-        height: u32,
+        (width, height): (u32, u32),
+        (measured_width, measured_height): (u32, u32),
     ) -> std::io::Result<Self> {
         let (path, file_size, modified) = Self::fingerprint(path)?;
 
@@ -100,6 +104,8 @@ impl CacheKey {
             modified,
             width,
             height,
+            measured_width,
+            measured_height,
             sploot_version: SPLOOT_VERSION.to_string(),
             color_space,
             compression: None,

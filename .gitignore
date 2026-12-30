@@ -2,3 +2,6 @@
 .DS_Store
 /samples/TCom_*
 /samples/*.json
+tools/make_test_hdr.py
+samples/README.md
+samples/README.md

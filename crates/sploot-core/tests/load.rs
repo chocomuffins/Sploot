@@ -77,14 +77,15 @@ fn missing_file_is_an_error_not_a_panic() {
     assert!(load::header(&path).is_err());
 }
 
-/// The image crate's IO error only says "No such file or directory". To fix: wrap the
-/// error in load() with the path (e.g. a SplootError, or `anyhow::Context` in the CLI).
+/// The image crate's IO error only says "No such file or directory"; LoadError adds the path.
 #[test]
-#[ignore = "known gap: the load error doesn't name the file"]
 fn missing_file_error_names_the_path() {
     let path = sample("does_not_exist.png");
-    let error = load::load(&path, ColorSpace::Srgb).unwrap_err();
-    assert!(error.to_string().contains("does_not_exist.png"), "{error}");
+    let load_error = load::load(&path, ColorSpace::Srgb).unwrap_err();
+    let header_error = load::header(&path).unwrap_err();
+    for error in [load_error, header_error] {
+        assert!(error.to_string().contains("does_not_exist.png"), "{error}");
+    }
 }
 
 #[test]

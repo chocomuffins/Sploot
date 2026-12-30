@@ -4,7 +4,7 @@ members = ["crates/*"]
 default-members = ["crates/sploot-cli"]
 
 [workspace.package]
-version = "0.1.61"
+version = "0.2.0"
 edition = "2024"
 # let-chains need 1.88
 rust-version = "1.88"
@@ -20,6 +20,8 @@ clap = { version = "4.6.7", features = ["derive"] }
 
 # Loading (core)
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "tga", "tiff", "exr", "hdr", "rayon"] }
+# The EXR decoder `image` uses; read directly for what `image` leaves out (half float, gray)
+exr = { version = "1.74", default-features = false }
 # `encode` (intel_tex_2 / ISPC) is switched on through sploot-core's `encode` feature
 image_dds = { version = "0.7.2", default-features = false, features = ["ddsfile", "image", "strum"] }
 

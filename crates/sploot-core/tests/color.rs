@@ -1,8 +1,8 @@
 //! Integration tests: sRGB <-> linear conversion, through sploot-core's public API.
 use sploot_core::{
     ColorSpace, LinearColor, LinearToSrgb, REC709_LUMINANCE, REC709_TO_ACESCG, REC709_TO_XYZ,
-    SrgbColor, SrgbToLinear, dot3, linear_to_srgb_rgba, linear_to_srgb_u8, rgb_to_hex,
-    srgb_to_linear_rgba,
+    SrgbColor, SrgbToLinear, dot3, linear_to_srgb_rgba, linear_to_srgb_u8, linear_to_stored_u8,
+    rgb_to_hex, srgb_to_linear_rgba,
 };
 
 /// Compare floats within a tolerance.
@@ -62,6 +62,21 @@ fn eight_bit_clamps() {
     assert_eq!(linear_to_srgb_u8(4.0), 255); // HDR
     assert_eq!(linear_to_srgb_u8(-1.0), 0);
     assert_eq!(linear_to_srgb_u8(f32::NAN), 0);
+}
+
+/// Linear sources show the number stored in the file; sRGB sources are re-encoded.
+#[test]
+fn stored_eight_bit_follows_the_color_space() {
+    for stored in 0..=255u8 {
+        let raw = f32::from(stored) / 255.0;
+        assert_eq!(linear_to_stored_u8(raw, ColorSpace::Linear), stored);
+        assert_eq!(
+            linear_to_stored_u8(raw.srgb_to_linear(), ColorSpace::Srgb),
+            stored
+        );
+    }
+    assert_eq!(linear_to_stored_u8(4.0, ColorSpace::Linear), 255); // HDR
+    assert_eq!(linear_to_stored_u8(-1.0, ColorSpace::Linear), 0);
 }
 
 #[test]

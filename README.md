@@ -64,6 +64,7 @@ or, with the binary on your path:
 sploot luma <file> --srgb     # 8-bit albedo, UI, anything authored in sRGB
 sploot luma <file> --linear   # data maps (normal, roughness, masks) and float sources
 sploot luma <file> --srgb --alpha-cutoff 0.5   # leave out pixels with alpha <= 0.5
+sploot luma <file> --linear --full-res   # measure every pixel of an image over 4K
 sploot luma <file> --srgb --json   # also save the results as <file>.json next to the image
 ```
 
@@ -79,17 +80,33 @@ _Output of `sploot luma samples/TCom_Plant_PeaceLily01_512_albedo.png --srgb --a
 The report shows:
 
 - **Header:** size, storage format, how it was decoded, pixel count, and `cached` when the result came from the cache.
-- **Luminance:** average, log-average, median, min, max and std dev, in linear and as the matching sRGB 8-bit value. NaN / infinite pixels are left out and counted in a `NaN / inf` row.
-- **Average color:** linear RGB, sRGB 8-bit, a color swatch (when the terminal supports true color and `NO_COLOR` isn't set) and the HEX value.
+- **Luminance:** average, log-average, median, min, max and std dev, in linear and as the matching 8-bit value (sRGB-encoded with `--srgb`; with `--linear` the value as stored, so a roughness map storing 128 shows 128). NaN / infinite pixels are left out and counted in a `NaN / inf` row.
+- **Average color:** linear RGB, 8-bit (same rule as above), a color swatch (when the terminal reports true color through `COLORTERM`, or is Windows Terminal, and `NO_COLOR` isn't set) and the HEX value.
 - **Histogram:** luminance and R / G / B as bar graphs from 0 to 1 (sRGB-encoded with `--srgb`). Values outside 0–1 (HDR) aren't binned; their count is shown under the graph.
 - **Alpha:** coverage and opaque / partial / transparent pixel counts (they add up to the total). Without `--alpha-cutoff` every pixel counts, so coverage is 100%.
+
+### EXR and HDR
+
+- **Gray EXRs** (a height or mask with one channel, whatever its name) are measured as gray: R, G and B get the same value.
+- **`.hdr` files with an `EXPOSURE` line** are divided by it, which gives the original radiance back.
+
+### Images over 4K
+
+When the longest side is over 4096, the image is reduced to 4096 before it's measured, and the header says so: `8192 x 8192, measured at 4096 x 4096`. The pixel counts in the report are of the reduced image.
+
+- Pixels are decoded to linear first and then averaged (box filter), so the **average** luminance and color stay the same.
+- **Min, max, median, log-average, std dev and the histogram** shift a little, because fine detail is averaged. A one-pixel highlight, such as the sun in an HDRI, loses up to three quarters of its value at 8K. Use `--full-res` when the max matters.
+- With `--alpha-cutoff`, pixels on the edge of a cutout are mixed with their neighbours, so the average and coverage also shift slightly.
+- A NaN or infinite pixel still shows up in the `NaN / inf` row, and takes the pixels it's averaged with along.
+
+`--full-res` measures every pixel, and needs roughly four times the memory at 8K. An 8K image takes about 3 to 4 GB with the cap. Images that decode to more than 4 GB (over 16K x 16K RGBA float) give an error either way.
 
 ### JSON output
 
 `--json` prints the report as usual and also saves everything it measured to a JSON file next to the image, for scripts and spreadsheets:
 
 - `textures/rock.png` gets `textures/rock.png.json`. The full file name is kept, so `rock.png` and `rock.tga` in the same folder each get their own file.
-- The file holds the image name, size, format, color space, alpha cutoff, sploot version, all the stats and the full histograms (`DEFAULT_BINS` counts per channel).
+- The file holds the image name, size, the size it was measured at, format, color space, alpha cutoff, sploot version, all the stats and the full histograms (`DEFAULT_BINS` counts per channel).
 - An existing `.json` is replaced, so running again refreshes it. It's written to a `.tmp` file first and then renamed, so an interrupted run never leaves half a file.
 - If the folder can't be written to, sploot reports an error and exits with a non-zero code (the table is still printed first).
 - Values that aren't finite numbers (NaN / infinity) are written as `null`, since JSON has no NaN.
@@ -117,15 +134,15 @@ Legend: ✅ done · 🚧 in progress · ⬜ planned
 | ------ | ------------------------------------------------------------------------------------------------------- |
 | ✅     | Load PNG / TGA / JPG / TIFF                                                                             |
 | ⬜     | Load DDS (including existing mip chains)                                                                |
-| 🚧     | Load EXR / HDR for float data (decoder enabled, not tested yet; half-float EXRs report as 32-bit float) |
-| ⬜     | Images over 4K are measured at 4K for stats, to save memory (`--full-res` to skip)                      |
+| ✅     | Load EXR / HDR for float data (RGB, RGBA or a single gray channel)                                             |
+| ✅     | Images over 4K are measured at 4K for stats, to save memory (`--full-res` to skip)                      |
 | ✅     | Explicit color space handling (`--srgb` / `--linear`), never guess silently                             |
 | ⬜     | Detect color space from file metadata when no flag is given (explicit flag always wins)                 |
 | ✅     | Plain-text report (tables)                                                                              |
 | ✅     | JSON output (`--json`), saved next to the image as `<file>.json`                                        |
 | ⬜     | Write diff / heatmap images to disk                                                                     |
 | ✅     | Cache results in the OS cache folder (`sploot luma`), keyed by file fingerprint and settings            |
-| 🚧     | Tests: cache, color, stats, luminance, load (PNG), report (JSON) done; DDS loading, metrics, mips later |
+| 🚧     | Tests: cache, color, stats, luminance, load (PNG, EXR, HDR), report (JSON) done; DDS, metrics, mips later |
 
 ### 1. Mipmap comparison
 
@@ -205,15 +222,11 @@ The previewer will be built with [`egui`](https://github.com/emilk/egui) (throug
 
 ### Known issues
 
-Marked `TODO(bug)` in the code.
+Bugs are marked `TODO(bug)` in the code; none are open right now. `sploot luma <folder>` gives an error until batch mode is built.
 
 | Where                              | Issue                                                                                                                                 |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `sploot luma <folder>`             | The help says "file or folder", but a folder gives an error. Batch mode isn't built yet.                                            |
-| `sploot luma --linear`             | The "sRGB 8-bit" column shows sRGB-encoded values: a roughness map storing 128 shows 188.                                            |
-| `sploot` errors                    | Errors print in Rust's debug form (with quotes, or `IoError(Os { .. })` without the file path).                                       |
-| Terminal colors                    | 24-bit color is assumed; terminals without it (older macOS Terminal.app) show wrong colors for the swatch and histogram.              |
-| Large files (to check)             | Untested: an 8K 16-bit or float image may hit the image crate's default memory limit and fail to load.                                |
+| EXR with other channels | Only R, G, B (+ A) or a single gray channel load. Luminance / chroma (`Y`, `RY`, `BY`) gives an error that lists the channels. |
 
 ---
 
@@ -277,17 +290,19 @@ CI runs fmt, clippy and tests on macOS, Windows and Ubuntu.
 
 ### Tests
 
-The tests are in `sploot-core`, in two places:
+Most tests are in `sploot-core`, in two places:
 
 - **Integration tests** in `crates/sploot-core/tests/`, one file per module (`color.rs`, `stats.rs`, `load.rs`, ...). Each file is built as its own small program that uses sploot-core like the CLI does, through its public API only. Tests that need images load them from `samples/`.
 - **Unit tests** inside the source file, in a `#[cfg(test)] mod tests` block at the bottom (see `src/cache.rs`). They can reach private functions, and are only compiled for `cargo test`.
+
+`crates/sploot-cli/tests/cli.rs` runs the real `sploot` binary on files from `samples/` and checks what it prints.
 
 ```sh
 cargo test --workspace                          # everything
 cargo test -p sploot-core --test stats          # one test file (tests/stats.rs)
 cargo test -p sploot-core histogram             # tests whose name contains "histogram"
 cargo test -p sploot-core -- --nocapture        # show println! output
-cargo test -p sploot-core -- --ignored          # only the known-bug tests (these fail for now)
+cargo test -p sploot-core -- --ignored          # only the known-bug tests (none right now)
 ```
 
 Tests marked `#[ignore = "known ..."]` describe how the code should behave once a `TODO(bug)` is fixed. They're skipped in a normal run so CI stays green; when you fix the bug, remove the `#[ignore]` line and the test guards the fix from then on.

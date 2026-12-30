@@ -1137,7 +1137,7 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
 name = "sploot-cli"
-version = "0.1.61"
+version = "0.2.0"
 dependencies = [
  "clap",
  "sploot-core",
@@ -1146,10 +1146,11 @@ dependencies = [
 
 [[package]]
 name = "sploot-core"
-version = "0.1.61"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "directories",
+ "exr",
  "image",
  "image_dds",
  "serde",
@@ -1158,7 +1159,7 @@ dependencies = [
 
 [[package]]
 name = "sploot-gui"
-version = "0.1.61"
+version = "0.2.0"
 dependencies = [
  "sploot-core",
 ]

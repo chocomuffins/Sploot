@@ -18,6 +18,8 @@ fn checker_key() -> CacheKey {
         modified,
         width: 512,
         height: 512,
+        measured_width: 512,
+        measured_height: 512,
         sploot_version: SPLOOT_VERSION.to_string(),
         color_space: ColorSpace::Srgb,
         compression: None,
@@ -80,6 +82,12 @@ fn file_stem_changes_with_settings() {
         quality: Some(Quality::Slow),
         ..a.clone()
     };
+    let f = CacheKey {
+        measured_width: 256,
+        measured_height: 256,
+        ..a.clone()
+    };
+    assert_ne!(a.file_stem(), f.file_stem());
     assert_ne!(a.file_stem(), b.file_stem());
     assert_ne!(a.file_stem(), c.file_stem());
     assert_ne!(a.file_stem(), d.file_stem());
@@ -158,11 +166,13 @@ fn for_stats_fills_in_the_stats_settings() {
         Path::new(CHECKER_TEXTURE),
         ColorSpace::Srgb,
         Some(0.5),
-        512,
-        512,
+        (512, 512),
+        (256, 128),
     )
     .unwrap();
     assert_eq!(key.alpha_cutoff, Some(0.5f32.to_bits()));
+    assert_eq!((key.width, key.height), (512, 512));
+    assert_eq!((key.measured_width, key.measured_height), (256, 128));
     assert_eq!(key.compression, None);
     assert_eq!(key.quality, None);
     assert_eq!(key.mip_level, 0);
@@ -174,7 +184,7 @@ fn for_stats_fills_in_the_stats_settings() {
 #[test]
 fn for_stats_on_a_missing_file_is_an_error() {
     let missing = Path::new(CHECKER_TEXTURE).with_file_name("does_not_exist.png");
-    assert!(CacheKey::for_stats(&missing, ColorSpace::Srgb, None, 1, 1).is_err());
+    assert!(CacheKey::for_stats(&missing, ColorSpace::Srgb, None, (1, 1), (1, 1)).is_err());
 }
 
 /// A half-written or hand-edited cache file is a miss, not a crash.
